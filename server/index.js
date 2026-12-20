@@ -140,9 +140,9 @@ function validateMessages(value) {
     for (const attachment of attachments) {
       if (!attachment || typeof attachment.name !== 'string' || typeof attachment.mimeType !== 'string') return null
       if (attachment.kind === 'image') {
-        if (!/^image\/(png|jpeg|webp|gif)$/.test(attachment.mimeType) || typeof attachment.data !== 'string' || attachment.data.length > 700_000 || !/^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(attachment.data)) return null
+        if (!/^image\/(png|jpeg|webp|gif)$/.test(attachment.mimeType) || typeof attachment.data !== 'string' || attachment.data.length > 2_500_000 || !/^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(attachment.data)) return null
         safeAttachments.push({ kind: 'image', name: attachment.name, mimeType: attachment.mimeType, data: attachment.data })
-      } else if (attachment.kind === 'document' && typeof attachment.extractedText === 'string' && attachment.extractedText.length <= 30_000) {
+      } else if (attachment.kind === 'document' && typeof attachment.extractedText === 'string' && attachment.extractedText.length <= 60_000) {
         content += `\n\n[Файл: ${attachment.name}]\n${attachment.extractedText}`
       } else return null
     }

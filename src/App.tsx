@@ -37,29 +37,68 @@ function loadConversations(): Conversation[] {
 }
 
 function providerName(provider?: ModelProvider) { return provider === 'gemini' ? 'Gemini' : 'ChatGPT' }
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onerror = () => reject(new Error('Не удалось прочитать изображение.'))
+    reader.onload = () => resolve(String(reader.result))
+    reader.readAsDataURL(file)
+  })
+}
+
+async function prepareImageData(file: File): Promise<{ data: string; mimeType: string }> {
+  const maxInputBytes = 20 * 1024 * 1024
+  if (file.size > maxInputBytes) throw new Error(`${file.name}: выберите изображение размером до 20 МБ.`)
+
+  const directSupported = /^image\/(png|jpeg|webp|gif)$/.test(file.type)
+  if (directSupported && file.size <= 1_400_000) {
+    return { data: await readFileAsDataUrl(file), mimeType: file.type }
+  }
+
+  const rawUrl = await readFileAsDataUrl(file)
+  const image = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const img = new Image()
+    img.onload = () => resolve(img)
+    img.onerror = () => reject(new Error(`${file.name}: не удалось обработать изображение.`))
+    img.src = rawUrl
+  })
+
+  const maxSide = 1600
+  const scale = Math.min(1, maxSide / Math.max(image.naturalWidth, image.naturalHeight))
+  const canvas = document.createElement('canvas')
+  canvas.width = Math.max(1, Math.round(image.naturalWidth * scale))
+  canvas.height = Math.max(1, Math.round(image.naturalHeight * scale))
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return { data: rawUrl, mimeType: directSupported ? file.type : 'image/jpeg' }
+  ctx.drawImage(image, 0, 0, canvas.width, canvas.height)
+
+  let data = canvas.toDataURL('image/jpeg', 0.85)
+  if (data.length > 2_000_000) data = canvas.toDataURL('image/jpeg', 0.72)
+  return { data, mimeType: 'image/jpeg' }
+}
+
 async function prepareAttachment(file: File): Promise<Attachment> {
   const extension = file.name.split('.').pop()?.toLowerCase()
   if (file.type.startsWith('image/')) {
-    if (file.size > 500_000) throw new Error(`${file.name}: выберите изображение размером до 500 КБ.`)
-    const data = await new Promise<string>((resolve, reject) => { const reader = new FileReader(); reader.onerror = () => reject(new Error('Не удалось прочитать изображение.')); reader.onload = () => resolve(String(reader.result)); reader.readAsDataURL(file) })
-    return { id: makeId(), name: file.name, mimeType: file.type, kind: 'image', data }
+    const { data, mimeType } = await prepareImageData(file)
+    return { id: makeId(), name: file.name, mimeType, kind: 'image', data }
   }
   if (file.type === 'application/pdf' || extension === 'pdf') {
     const { GlobalWorkerOptions, getDocument } = await import('pdfjs-dist')
     GlobalWorkerOptions.workerSrc = new URL('pdfjs-dist/build/pdf.worker.min.mjs', import.meta.url).toString()
     const pdf = await getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise
-    if (pdf.numPages > 20) throw new Error(`${file.name}: пока можно прикрепить PDF до 20 страниц.`)
+    if (pdf.numPages > 50) throw new Error(`${file.name}: можно прикрепить PDF до 50 страниц.`)
     const pages = await Promise.all(Array.from({ length: pdf.numPages }, async (_, index) => {
       const page = await pdf.getPage(index + 1)
       const content = await page.getTextContent()
       return content.items.map((item) => 'str' in item ? item.str : '').join(' ')
     }))
-    const extractedText = pages.join('\n').slice(0, 30_000)
+    const extractedText = pages.join('\n').slice(0, 60_000)
     if (!extractedText.trim()) throw new Error(`${file.name}: в PDF не найден текст. Сканированные страницы пока не распознаются.`)
     return { id: makeId(), name: file.name, mimeType: 'application/pdf', kind: 'document', extractedText }
   }
   if (['txt', 'md', 'csv', 'json', 'html', 'xml'].includes(extension ?? '') || file.type.startsWith('text/')) {
-    return { id: makeId(), name: file.name, mimeType: file.type || 'text/plain', kind: 'document', extractedText: (await file.text()).slice(0, 30_000) }
+    return { id: makeId(), name: file.name, mimeType: file.type || 'text/plain', kind: 'document', extractedText: (await file.text()).slice(0, 60_000) }
   }
   throw new Error(`${file.name}: поддерживаются изображения, PDF и текстовые документы.`)
 }
@@ -413,7 +452,7 @@ function Composer({ value, setValue, onSubmit, inputRef, onKeyDown, resize, prov
     <input ref={filePickerRef} className="file-picker" type="file" accept="image/*,.pdf,.txt,.md,.csv,.json,.html,.xml" multiple onChange={receiveFiles} />
     {attachments.length > 0 && <div className="attachment-tray">{attachments.map((attachment) => <div className="attachment-chip" key={attachment.id}>{attachment.kind === 'image' && attachment.data ? <img src={attachment.data} alt="" /> : <FileText size={14} />}<span>{attachment.name}</span><button type="button" aria-label={`Убрать ${attachment.name}`} onClick={() => onRemoveAttachment(attachment.id)}><X size={13} /></button></div>)}</div>}
     <textarea ref={inputRef} value={value} onChange={(event) => { setValue(event.target.value); resize() }} onKeyDown={onKeyDown} placeholder="Напишите, что хотите понять или создать…" rows={1} aria-label="Сообщение для ArtAI" />
-    <div className="composer-toolbar"><div className="composer-tools"><button type="button" className="tool-button" aria-label="Добавить файл или изображение" title="PDF, текстовые файлы и изображения" onClick={() => filePickerRef.current?.click()}><Paperclip size={16} /></button><button type="button" className="tool-button" aria-label="Добавить изображение" title="Изображения до 500 КБ" onClick={() => filePickerRef.current?.click()}><ImagePlus size={16} /></button><button type="button" className={`tool-button search-toggle ${webSearch ? 'search-on' : ''}`} aria-label="Искать в интернете" aria-pressed={webSearch} title={webSearch ? 'Веб-поиск включён' : 'Добавить веб-поиск к ответу'} onClick={onToggleSearch}><Search size={15} /></button><span className="tool-divider" /><label className="model-select"><span>{provider === 'multi' ? 'Два провайдера' : provider === 'auto' ? 'Авто · ' + (activeProvider === 'gemini' ? 'Gemini' : 'ChatGPT') : providerName(activeProvider)}</span><select value={models[activeProvider]} onChange={(event) => setModels({ ...models, [activeProvider]: event.target.value })} aria-label="Модель">{modelOptions.map((model) => <option value={model} key={model}>{model}</option>)}</select><ChevronDown size={13} /></label></div>
+    <div className="composer-toolbar"><div className="composer-tools"><button type="button" className="tool-button" aria-label="Добавить файл или изображение" title="PDF, текстовые файлы и изображения" onClick={() => filePickerRef.current?.click()}><Paperclip size={16} /></button><button type="button" className="tool-button" aria-label="Добавить изображение" title="Изображения до 20 МБ" onClick={() => filePickerRef.current?.click()}><ImagePlus size={16} /></button><button type="button" className={`tool-button search-toggle ${webSearch ? 'search-on' : ''}`} aria-label="Искать в интернете" aria-pressed={webSearch} title={webSearch ? 'Веб-поиск включён' : 'Добавить веб-поиск к ответу'} onClick={onToggleSearch}><Search size={15} /></button><span className="tool-divider" /><label className="model-select"><span>{provider === 'multi' ? 'Два провайдера' : provider === 'auto' ? 'Авто · ' + (activeProvider === 'gemini' ? 'Gemini' : 'ChatGPT') : providerName(activeProvider)}</span><select value={models[activeProvider]} onChange={(event) => setModels({ ...models, [activeProvider]: event.target.value })} aria-label="Модель">{modelOptions.map((model) => <option value={model} key={model}>{model}</option>)}</select><ChevronDown size={13} /></label></div>
       <div className="composer-right"><button className={`tool-button voice-button ${listening ? 'voice-listening' : ''}`} onClick={toggleVoice} aria-label={listening ? 'Остановить голосовой ввод' : 'Начать голосовой ввод'} title={listening ? 'Слушаю…' : 'Надиктовать сообщение'}><AudioLines size={16} /></button><button className={`send-button ${disabled ? 'stop-button' : ''}`} onClick={disabled ? onStop : onSubmit} aria-label={disabled ? 'Остановить генерацию' : 'Отправить сообщение'} disabled={!disabled && !value.trim() && !attachments.length}>{disabled ? <span className="stop-square" /> : <ArrowUp size={17} strokeWidth={2.2} />}</button></div>
     </div>
   </div>
