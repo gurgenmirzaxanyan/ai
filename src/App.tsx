@@ -108,7 +108,7 @@ export default function App() {
   const [activeId, setActiveId] = useState<string | null>(null)
   const [draft, setDraft] = useState('')
   const [attachments, setAttachments] = useState<Attachment[]>([])
-  const [provider, setProvider] = useState<Provider>('auto')
+  const [provider, setProvider] = useState<Provider>('gemini')
   const [models, setModels] = useState(modelDefaults)
   const [availableModels, setAvailableModels] = useState<Record<ModelProvider, string[]>>({ openai: [], gemini: [] })
   const [memory, setMemory] = useState(() => localStorage.getItem('artai.memory.v1') ?? '')
