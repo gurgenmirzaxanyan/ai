@@ -3,9 +3,9 @@ import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import {
   ArrowRight, ArrowUp, AudioLines, BookOpen, Check,
-  ChevronDown, CircleHelp, Clock3, FileText, ImagePlus, Layers2,
+  ChevronDown, CircleHelp, Clock3, Compass, FileText, ImagePlus, Layers2, LayoutGrid,
   LogIn, LogOut, Menu, MessageSquare, MoreHorizontal, Paperclip, Plus, Search, Settings2,
-  Sparkles, SquarePen, Trash2, UserCheck, X,
+  SquarePen, Trash2, UserCheck, X,
 } from 'lucide-react'
 import './App.css'
 
@@ -23,9 +23,9 @@ type SpeechWindow = Window & { SpeechRecognition?: new () => SpeechRecognitionLi
 const STORAGE_KEY = 'artai.workspace.v1'
 const modelDefaults: Record<ModelProvider, string> = { openai: 'gpt-4.1-mini', gemini: 'gemini-3.5-flash-lite' }
 const ideas = [
-  { icon: Layers2, title: 'Разобрать сложную тему', prompt: 'Объясни мне сложную тему простыми словами и постепенно углубляйся в детали.' },
-  { icon: FileText, title: 'Собрать идею в план', prompt: 'Помоги превратить мою идею в понятный пошаговый план.' },
-  { icon: Sparkles, title: 'Найти новый взгляд', prompt: 'Предложи несколько неожиданных и полезных взглядов на задачу.' },
+  { icon: Layers2, title: 'Разобрать тему', prompt: 'Объясни тему простыми словами и разбери ключевые детали.' },
+  { icon: FileText, title: 'Составить план', prompt: 'Помоги структурировать задачу в пошаговый план.' },
+  { icon: Compass, title: 'Сравнить варианты', prompt: 'Разбери плюсы и минусы разных подходов к этой задаче.' },
 ]
 
 function makeId() { return globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}` }
@@ -362,13 +362,13 @@ export default function App() {
       <aside className={`sidebar ${sidebarOpen ? 'sidebar-open' : ''}`}>
         <div className="brand-row">
           <div className="brand-mark"><span /><span /><span /></div>
-          <div><div className="brand-name">artai<span>.</span></div><div className="brand-caption">СТУДИЯ ИНТЕЛЛЕКТА</div></div>
+          <div><div className="brand-name">artai</div><div className="brand-caption">РАБОЧЕЕ ПРОСТРАНСТВО</div></div>
           <button className="icon-button mobile-close" aria-label="Закрыть меню" onClick={() => setSidebarOpen(false)}><X size={18} /></button>
         </div>
         <button className="new-chat" onClick={startNewChat}><SquarePen size={16} strokeWidth={1.8} /><span>Новый диалог</span><kbd>⌘ J</kbd></button>
         <div className="sidebar-section-label">ПРОСТРАНСТВО</div>
         <nav className="primary-nav" aria-label="Основная навигация">
-          <button className={!chatMode ? 'nav-item active' : 'nav-item'} onClick={startNewChat}><Sparkles size={16} /><span>Обзор</span></button>
+          <button className={!chatMode ? 'nav-item active' : 'nav-item'} onClick={startNewChat}><LayoutGrid size={16} /><span>Обзор</span></button>
           <button className="nav-item" onClick={() => setSearchOpen(true)}><Search size={16} /><span>Поиск</span><kbd>⌘ K</kbd></button>
           <button className="nav-item" onClick={() => setNotice('Материалы и заметки сохраняются в этом пространстве.') }><BookOpen size={16} /><span>Библиотека</span></button>
         </nav>
@@ -380,9 +380,6 @@ export default function App() {
           </div>) : <p className="history-empty">Ваши диалоги появятся здесь.</p>}
         </div>
         <div className="sidebar-bottom">
-          <div className="connection-card"><div className="connection-title"><span className="live-dot" />ПОДКЛЮЧЕНИЕ</div>
-            <div className="connection-providers"><span className={providerStatus.openai ? 'provider-on' : ''}><i />OpenAI</span><span className={providerStatus.gemini ? 'provider-on' : ''}><i />Gemini</span></div>
-          </div>
           <button className="profile-button" onClick={() => user ? setSettingsOpen(true) : setAuthOpen(true)}>
             <div className="profile-avatar">{user ? user.name.charAt(0).toUpperCase() : 'A'}</div>
             <div className="profile-copy">
@@ -401,28 +398,26 @@ export default function App() {
             <button className="icon-button menu-button" aria-label="Открыть меню" onClick={() => setSidebarOpen(true)}><Menu size={18} /></button>
             <div className="breadcrumb"><span>Рабочее пространство</span><span className="breadcrumb-slash">/</span><strong>{active?.title ?? 'Обзор'}</strong></div>
           </div>
-          <div className="topbar-actions"><div className="mode-selector"><span className="status-light" /><select aria-label="Режим ответа" value={provider} onChange={(event) => setProvider(event.target.value as Provider)}><option value="auto">AUTO · умный выбор</option><option value="openai">ChatGPT</option><option value="gemini">Gemini</option><option value="multi" disabled={!providerStatus.openai || !providerStatus.gemini}>MULTI · сравнить</option></select><ChevronDown size={14} /></div><button className="icon-button" aria-label="Настройки" onClick={() => setSettingsOpen(true)}><Settings2 size={17} /></button></div>
+          <div className="topbar-actions"><div className="mode-selector"><span className="status-light" /><select aria-label="Режим ответа" value={provider} onChange={(event) => setProvider(event.target.value as Provider)}><option value="auto">Авто</option><option value="openai">ChatGPT</option><option value="gemini">Gemini</option><option value="multi" disabled={!providerStatus.openai || !providerStatus.gemini}>Сравнить</option></select><ChevronDown size={14} /></div><button className="icon-button" aria-label="Настройки" onClick={() => setSettingsOpen(true)}><Settings2 size={17} /></button></div>
         </header>
         <section className={`work-area ${chatMode ? 'chat-work-area' : 'home-work-area'}`}>
           {!chatMode ? <div className="home-content">
-            <div className="eyebrow"><span className="eyebrow-mark">✳</span> ВАШЕ ПРОСТРАНСТВО ДЛЯ МЫСЛЕЙ</div>
-            <h1>Идеи любят<br /><em>ясность.</em></h1>
-            <p className="home-subtitle">Спрашивайте, исследуйте, создавайте.<br className="desktop-break" /> Начните с того, что занимает ваши мысли.</p>
+            <h1>С чего начнём?</h1>
+            <p className="home-subtitle">Работа с текстами, кодом, PDF и изображениями.</p>
             <Composer value={draft} setValue={setDraft} onSubmit={() => void submitMessage()} inputRef={inputRef} onKeyDown={sendOnEnter} resize={resizeInput} provider={provider} models={models} availableModels={availableModels} setModels={setModels} disabled={sending} attachments={attachments} onFiles={(files) => void addFiles(files)} onRemoveAttachment={(id) => setAttachments((all) => all.filter((attachment) => attachment.id !== id))} webSearch={webSearch} onToggleSearch={() => setWebSearch((enabled) => !enabled)} onVoiceUnavailable={() => setNotice('Голосовой ввод доступен в браузерах с поддержкой Web Speech API.')} />
-            <div className="prompt-suggestions"><span className="suggestions-label">МОЖНО НАЧАТЬ С</span><div className="suggestion-grid">{ideas.map(({ icon: Icon, title, prompt }, index) => <button className={`suggestion-card suggestion-${index + 1}`} key={title} onClick={() => { setDraft(prompt); inputRef.current?.focus() }}><span className="suggestion-icon"><Icon size={17} strokeWidth={1.7} /></span><span>{title}</span><ArrowRight size={14} className="suggestion-arrow" /></button>)}</div></div>
-            <div className="home-footnote"><Sparkles size={13} /> Два взгляда на одну задачу — выберите режим сравнения сверху.</div>
+            <div className="prompt-suggestions"><span className="suggestions-label">БЫСТРЫЙ СТАРТ</span><div className="suggestion-grid">{ideas.map(({ icon: Icon, title, prompt }, index) => <button className={`suggestion-card suggestion-${index + 1}`} key={title} onClick={() => { setDraft(prompt); inputRef.current?.focus() }}><span className="suggestion-icon"><Icon size={17} strokeWidth={1.7} /></span><span>{title}</span><ArrowRight size={14} className="suggestion-arrow" /></button>)}</div></div>
           </div> : <div className="chat-column">
             <div className="message-stream" aria-live="polite">
               {messages.map((message) => <article key={message.id} className={`message message-${message.role}`}>
-                {message.role === 'assistant' ? <div className="assistant-avatar"><span className={message.provider === 'gemini' ? 'gemini-avatar' : ''}>{message.provider === 'gemini' ? 'G' : <Sparkles size={14} />}</span></div> : <div className="user-avatar">Вы</div>}
+                {message.role === 'assistant' ? <div className="assistant-avatar"><span className={message.provider === 'gemini' ? 'gemini-avatar' : ''}>{message.provider === 'gemini' ? 'G' : 'C'}</span></div> : <div className="user-avatar">Вы</div>}
                 <div className="message-content">
                   <div className="message-meta"><strong>{message.role === 'assistant' ? providerName(message.provider) : 'Вы'}</strong>{message.role === 'assistant' && <><span className="model-note">{message.provider === 'gemini' ? models.gemini : models.openai}</span>{message.text && !message.streaming && <button className={`speak-button ${speakingId === message.id ? 'speaking' : ''}`} aria-label={speakingId === message.id ? 'Остановить озвучивание' : 'Озвучить ответ'} onClick={() => toggleSpeech(message)}><AudioLines size={13} /></button>}</>}</div>
-                  {message.role === 'user' ? <><p className="user-text">{message.text}</p>{message.attachments?.length ? <div className="message-attachments">{message.attachments.map((attachment) => attachment.kind === 'image' ? <img key={attachment.id} src={attachment.data} alt={attachment.name} title={attachment.name} /> : <span key={attachment.id}><FileText size={13} />{attachment.name}</span>)}</div> : null}</> : <div className="assistant-text">{message.text ? <ReactMarkdown remarkPlugins={[remarkGfm]}>{message.text}</ReactMarkdown> : message.streaming ? <div className="thinking"><span /><span /><span /><small>Обдумываю ответ</small></div> : <p className="muted-response">Ответ не получен.</p>}{message.streaming && message.text && <span className="stream-cursor" />}</div>}
+                  {message.role === 'user' ? <><p className="user-text">{message.text}</p>{message.attachments?.length ? <div className="message-attachments">{message.attachments.map((attachment) => attachment.kind === 'image' ? <img key={attachment.id} src={attachment.data} alt={attachment.name} title={attachment.name} /> : <span key={attachment.id}><FileText size={13} />{attachment.name}</span>)}</div> : null}</> : <div className="assistant-text">{message.text ? <ReactMarkdown remarkPlugins={[remarkGfm]}>{message.text}</ReactMarkdown> : message.streaming ? <div className="thinking"><span /><span /><span /><small>Печатает…</small></div> : <p className="muted-response">Ответ не получен.</p>}{message.streaming && message.text && <span className="stream-cursor" />}</div>}
                 </div>
               </article>)}
               <div ref={bottomRef} />
             </div>
-            <div className="chat-composer-wrap"><Composer value={draft} setValue={setDraft} onSubmit={() => void submitMessage()} inputRef={inputRef} onKeyDown={sendOnEnter} resize={resizeInput} provider={provider} models={models} availableModels={availableModels} setModels={setModels} disabled={sending} onStop={stopGeneration} attachments={attachments} onFiles={(files) => void addFiles(files)} onRemoveAttachment={(id) => setAttachments((all) => all.filter((attachment) => attachment.id !== id))} webSearch={webSearch} onToggleSearch={() => setWebSearch((enabled) => !enabled)} onVoiceUnavailable={() => setNotice('Голосовой ввод доступен в браузерах с поддержкой Web Speech API.')} /><div className="composer-disclaimer">ArtAI может ошибаться. Проверяйте важную информацию.</div></div>
+            <div className="chat-composer-wrap"><Composer value={draft} setValue={setDraft} onSubmit={() => void submitMessage()} inputRef={inputRef} onKeyDown={sendOnEnter} resize={resizeInput} provider={provider} models={models} availableModels={availableModels} setModels={setModels} disabled={sending} onStop={stopGeneration} attachments={attachments} onFiles={(files) => void addFiles(files)} onRemoveAttachment={(id) => setAttachments((all) => all.filter((attachment) => attachment.id !== id))} webSearch={webSearch} onToggleSearch={() => setWebSearch((enabled) => !enabled)} onVoiceUnavailable={() => setNotice('Голосовой ввод доступен в браузерах с поддержкой Web Speech API.')} /><div className="composer-disclaimer">Проверяйте важные ответы.</div></div>
           </div>}
         </section>
         <div className="toast" role="status" aria-live="polite" data-visible={Boolean(notice)} onAnimationEnd={() => setNotice('')}>{notice}<button aria-label="Закрыть" onClick={() => setNotice('')}><X size={14} /></button></div>
@@ -467,7 +462,7 @@ function Composer({ value, setValue, onSubmit, inputRef, onKeyDown, resize, prov
   return <div className="composer-card">
     <input ref={filePickerRef} className="file-picker" type="file" accept="image/*,.pdf,.txt,.md,.csv,.json,.html,.xml" multiple onChange={receiveFiles} />
     {attachments.length > 0 && <div className="attachment-tray">{attachments.map((attachment) => <div className="attachment-chip" key={attachment.id}>{attachment.kind === 'image' && attachment.data ? <img src={attachment.data} alt="" /> : <FileText size={14} />}<span>{attachment.name}</span><button type="button" aria-label={`Убрать ${attachment.name}`} onClick={() => onRemoveAttachment(attachment.id)}><X size={13} /></button></div>)}</div>}
-    <textarea ref={inputRef} value={value} onChange={(event) => { setValue(event.target.value); resize() }} onKeyDown={onKeyDown} placeholder="Напишите, что хотите понять или создать…" rows={1} aria-label="Сообщение для ArtAI" />
+    <textarea ref={inputRef} value={value} onChange={(event) => { setValue(event.target.value); resize() }} onKeyDown={onKeyDown} placeholder="Напишите сообщение…" rows={1} aria-label="Сообщение" />
     <div className="composer-toolbar"><div className="composer-tools"><button type="button" className="tool-button" aria-label="Добавить файл или изображение" title="PDF, текстовые файлы и изображения" onClick={() => filePickerRef.current?.click()}><Paperclip size={16} /></button><button type="button" className="tool-button" aria-label="Добавить изображение" title="Изображения до 20 МБ" onClick={() => filePickerRef.current?.click()}><ImagePlus size={16} /></button><button type="button" className={`tool-button search-toggle ${webSearch ? 'search-on' : ''}`} aria-label="Искать в интернете" aria-pressed={webSearch} title={webSearch ? 'Веб-поиск включён' : 'Добавить веб-поиск к ответу'} onClick={onToggleSearch}><Search size={15} /></button><span className="tool-divider" /><label className="model-select"><span>{provider === 'multi' ? 'Два провайдера' : provider === 'auto' ? 'Авто · ' + (activeProvider === 'gemini' ? 'Gemini' : 'ChatGPT') : providerName(activeProvider)}</span><select value={models[activeProvider]} onChange={(event) => setModels({ ...models, [activeProvider]: event.target.value })} aria-label="Модель">{modelOptions.map((model) => <option value={model} key={model}>{model}</option>)}</select><ChevronDown size={13} /></label></div>
       <div className="composer-right"><button className={`tool-button voice-button ${listening ? 'voice-listening' : ''}`} onClick={toggleVoice} aria-label={listening ? 'Остановить голосовой ввод' : 'Начать голосовой ввод'} title={listening ? 'Слушаю…' : 'Надиктовать сообщение'}><AudioLines size={16} /></button><button className={`send-button ${disabled ? 'stop-button' : ''}`} onClick={disabled ? onStop : onSubmit} aria-label={disabled ? 'Остановить генерацию' : 'Отправить сообщение'} disabled={!disabled && !value.trim() && !attachments.length}>{disabled ? <span className="stop-square" /> : <ArrowUp size={17} strokeWidth={2.2} />}</button></div>
     </div>
