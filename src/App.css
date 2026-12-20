@@ -1895,3 +1895,141 @@ textarea:focus-visible {
         font-size: 16px
     }
 }
+
+
+/* Fixed chat composer, scrollable message stream, and home back button */
+.app-shell {
+    height: 100vh;
+    height: 100dvh;
+    overflow: hidden;
+}
+
+.main-area {
+    min-height: 0;
+    overflow: hidden;
+}
+
+.work-area.home-work-area {
+    overflow-y: auto;
+}
+
+.work-area.chat-work-area {
+    display: flex;
+    justify-content: center;
+    overflow: hidden;
+}
+
+.chat-column {
+    height: 100%;
+    min-height: 0;
+    padding: 0 48px;
+}
+
+.message-stream {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 32px 0 16px;
+    overscroll-behavior: contain;
+}
+
+.chat-composer-wrap {
+    position: static;
+    flex: none;
+    padding: 10px 0 calc(16px + env(safe-area-inset-bottom));
+    background: var(--cream);
+}
+
+.home-back-button {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 31px;
+    padding: 0 11px;
+    border: 1px solid #e1e6de;
+    border-radius: 8px;
+    background: #fff;
+    color: #3d5345;
+    font-size: 11px;
+    font-weight: 500;
+    cursor: pointer;
+    flex: none;
+    transition: background .15s, border-color .15s;
+}
+
+.home-back-button:hover {
+    background: #f1f5ef;
+    border-color: #c6d5c8;
+}
+
+@media(max-width:900px) {
+    .chat-column {
+        padding: 0 32px;
+    }
+}
+
+@media(max-width:680px) {
+    .sidebar {
+        height: 100dvh;
+        overflow-y: auto;
+    }
+
+    .topbar {
+        padding: 0 12px;
+    }
+
+    .topbar-left,
+    .topbar-actions {
+        gap: 6px;
+        min-width: 0;
+    }
+
+    .home-back-button {
+        height: 30px;
+        padding: 0 9px;
+        font-size: 11px;
+        gap: 5px;
+    }
+
+    .breadcrumb {
+        max-width: 30vw;
+        min-width: 0;
+    }
+
+    .mode-selector {
+        min-width: 116px;
+    }
+
+    .chat-column {
+        padding: 0 14px;
+    }
+
+    .message-stream {
+        padding: 18px 0 12px;
+    }
+
+    .chat-composer-wrap {
+        margin-inline: 0;
+        padding: 8px 0 calc(12px + env(safe-area-inset-bottom));
+    }
+
+    .composer-toolbar {
+        flex-wrap: wrap;
+        gap: 6px;
+    }
+
+    .composer-tools {
+        flex: 1;
+        min-width: 0;
+    }
+
+    .model-select {
+        max-width: 145px;
+    }
+
+    .model-select span {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+}

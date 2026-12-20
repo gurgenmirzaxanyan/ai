@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import {
-  ArrowRight, ArrowUp, AudioLines, BookOpen, Check,
+  ArrowLeft, ArrowRight, ArrowUp, AudioLines, BookOpen, Check,
   ChevronDown, CircleHelp, Clock3, FileText, ImagePlus, Layers2,
   LogIn, LogOut, Menu, MessageSquare, MoreHorizontal, Paperclip, Plus, Search, Settings2,
   Sparkles, SquarePen, Trash2, UserCheck, X,
@@ -384,7 +384,11 @@ export default function App() {
       {sidebarOpen && <button className="sidebar-scrim" aria-label="Закрыть меню" onClick={() => setSidebarOpen(false)} />}
       <main className="main-area">
         <header className="topbar">
-          <div className="topbar-left"><button className="icon-button menu-button" aria-label="Открыть меню" onClick={() => setSidebarOpen(true)}><Menu size={18} /></button><div className="breadcrumb"><span>Рабочее пространство</span><span className="breadcrumb-slash">/</span><strong>{active?.title ?? 'Обзор'}</strong></div></div>
+          <div className="topbar-left">
+            <button className="icon-button menu-button" aria-label="Открыть меню" onClick={() => setSidebarOpen(true)}><Menu size={18} /></button>
+            {chatMode && <button type="button" className="home-back-button" onClick={startNewChat} aria-label="Выйти в главное меню"><ArrowLeft size={14} /><span>Главная</span></button>}
+            <div className="breadcrumb"><span>Рабочее пространство</span><span className="breadcrumb-slash">/</span><strong>{active?.title ?? 'Обзор'}</strong></div>
+          </div>
           <div className="topbar-actions"><div className="mode-selector"><span className="status-light" /><select aria-label="Режим ответа" value={provider} onChange={(event) => setProvider(event.target.value as Provider)}><option value="auto">AUTO · умный выбор</option><option value="openai">ChatGPT</option><option value="gemini">Gemini</option><option value="multi" disabled={!providerStatus.openai || !providerStatus.gemini}>MULTI · сравнить</option></select><ChevronDown size={14} /></div><button className="icon-button" aria-label="Настройки" onClick={() => setSettingsOpen(true)}><Settings2 size={17} /></button></div>
         </header>
         <section className={`work-area ${chatMode ? 'chat-work-area' : 'home-work-area'}`}>
