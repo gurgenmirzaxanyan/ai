@@ -97,7 +97,7 @@ type SpeechWindow = Window & {
 const STORAGE_KEY = 'artai.workspace.v1'
 const THEME_KEY = 'artai.theme.v1'
 const GEN_SETTINGS_KEY = 'artai.gen.v1'
-const modelDefaults: Record<ModelProvider, string> = { openai: 'gpt-4.1-mini', gemini: 'gemini-2.5-flash' }
+const modelDefaults: Record<ModelProvider, string> = { openai: 'gpt-4.1-mini', gemini: 'gemini-3.5-flash-lite' }
 const OPENAI_PRIMARY_MODELS = [
   'gpt-4.1-mini',
   'gpt-4o-mini',

@@ -72,7 +72,7 @@ const OPENAI_PRIMARY_MODELS = [
   'gpt-5.5',
 ]
 
-const GEMINI_FALLBACK_MODEL = 'gemini-2.5-flash'
+const GEMINI_FALLBACK_MODEL = 'gemini-3.5-flash-lite'
 const GEMINI_PRIMARY_MODELS = [
   'gemini-3.5-flash-lite',
   'gemini-3.5-flash',
