@@ -77,12 +77,26 @@ const GEMINI_PRIMARY_MODELS = [
   'gemini-3.5-flash-lite',
   'gemini-3.5-flash',
   'gemini-3.1-flash-lite',
+  'gemini-4-hydrogen',
   'gemini-3-flash-preview',
   'gemini-2.5-flash-lite',
-  'gemini-2.5-flash',
   'gemini-2.5-pro',
   'gemini-3.1-pro-preview',
 ]
+
+// Known deprecation / quota / overload alternatives used ONLY after the requested model fails.
+const GEMINI_MODEL_ALTERNATIVES = {
+  'gemini-4-argon': ['gemini-4-carbon', 'gemini-4-hydrogen', 'gemini-3.5-flash-lite'],
+  'gemini-4-carbon': ['gemini-4-hydrogen', 'gemini-3.5-flash', 'gemini-3.5-flash-lite'],
+  'gemini-4-neon': ['gemini-4-hydrogen', 'gemini-3.5-flash', 'gemini-3.5-flash-lite'],
+  'gemini-4-helium': ['gemini-4-hydrogen', 'gemini-3.5-flash', 'gemini-3.5-flash-lite'],
+  'gemini-2.5-flash': ['gemini-3.5-flash-lite', 'gemini-3.5-flash'],
+}
+
+function getGeminiRetryChain(requestedModel) {
+  const custom = GEMINI_MODEL_ALTERNATIVES[requestedModel] ?? []
+  return [...new Set([requestedModel, ...custom, 'gemini-4-hydrogen', 'gemini-3.5-flash-lite'])]
+}
 
 function sortOpenAIModels(allIds) {
   const unique = [...new Set(allIds)]
@@ -522,43 +536,85 @@ async function streamGemini(response, messages, model, signal, memory, webSearch
     ],
   }))
   const requestedModel = (model || GEMINI_FALLBACK_MODEL).replace(/^models\//, '')
-  const maxAttempts = 3 // initial + 2 retries on transient rate limits
+  const maxAttempts = 2 // initial + 1 retry on transient 429/503 per model
+  const candidateModels = getGeminiRetryChain(requestedModel)
   let result = null
+  let usedModel = requestedModel
+  let lastClassified = null
 
-  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-    try {
-      result = await openGeminiStream(requestedModel, history, signal, memory, webSearch, genOpts)
-    } catch (error) {
-      if (signal.aborted) throw error
-      const classified = classifyProviderError(error, 'gemini')
-      logProviderError('gemini', requestedModel, attempt, maxAttempts, undefined, classified, error)
-      setProviderHealth('gemini', classified.health)
-      if (classified.retryable && attempt < maxAttempts) {
-        await sleep(attempt === 1 ? 1200 : 2200, signal)
+  for (let mIdx = 0; mIdx < candidateModels.length; mIdx += 1) {
+    const candidate = candidateModels[mIdx]
+    let modelSucceeded = false
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      try {
+        result = await openGeminiStream(candidate, history, signal, memory, webSearch, genOpts)
+      } catch (error) {
+        if (signal.aborted) throw error
+        const classified = classifyProviderError(error, 'gemini')
+        lastClassified = classified
+        logProviderError('gemini', candidate, attempt, maxAttempts, undefined, classified, error)
+        setProviderHealth('gemini', classified.health)
+        if (classified.retryable && attempt < maxAttempts) {
+          await sleep(1200, signal)
+          continue
+        }
+        break
+      }
+
+      if (result.ok && result.body) {
+        modelSucceeded = true
+        usedModel = candidate
+        break
+      }
+
+      const errorText = await result.text().catch(() => '')
+      let detail = ''
+      try {
+        const parsed = JSON.parse(errorText)
+        if (typeof parsed?.error?.message === 'string') detail = parsed.error.message.split('\n')[0]
+      } catch { /* ignore non-JSON body */ }
+
+      const classified = classifyProviderError(new Error(detail), 'gemini', result.status)
+      lastClassified = classified
+      logProviderError('gemini', candidate, attempt, maxAttempts, result.status, classified, detail || errorText)
+
+      // Only mark overall provider health as unavailable when fallback models fail too
+      if (mIdx === candidateModels.length - 1 || classified.code === 'invalid_key' || classified.code === 'missing_key') {
+        setProviderHealth('gemini', classified.health)
+      }
+
+      if ((classified.code === 'rate_limit' || classified.code === 'server_error') && attempt < maxAttempts) {
+        await sleep(1300, signal)
         continue
       }
-      throw new ProviderError(classified)
+      break
     }
 
-    if (result.ok && result.body) break
-
-    const errorText = await result.text().catch(() => '')
-    let detail = ''
-    try {
-      const parsed = JSON.parse(errorText)
-      if (typeof parsed?.error?.message === 'string') detail = parsed.error.message.split('\n')[0]
-    } catch { /* ignore non-JSON body */ }
-
-    const classified = classifyProviderError(new Error(detail), 'gemini', result.status)
-    logProviderError('gemini', requestedModel, attempt, maxAttempts, result.status, classified, detail || errorText)
-    setProviderHealth('gemini', classified.health)
-
-    // Retry the exact requested model on transient rate limits (no silent remapping)
-    if (classified.code === 'rate_limit' && attempt < maxAttempts) {
-      await sleep(attempt === 1 ? 1400 : 2400, signal)
-      continue
+    if (modelSucceeded) {
+      if (usedModel !== requestedModel) {
+        writeEvent(response, {
+          type: 'fallback',
+          from: 'gemini',
+          to: 'gemini',
+          provider: targetProvider,
+          actualProvider: 'gemini',
+          fromModel: requestedModel,
+          model: usedModel,
+          reason: lastClassified?.code || 'model_unavailable',
+          health: getHealthSnapshot(),
+        })
+      }
+      break
     }
-    throw new ProviderError(classified)
+
+    if (!lastClassified || lastClassified.code === 'invalid_key' || lastClassified.code === 'missing_key' || lastClassified.code === 'blocked') {
+      throw new ProviderError(lastClassified || classifyProviderError(new Error('unknown'), 'gemini'))
+    }
+  }
+
+  if (!result || !result.ok || !result.body) {
+    throw new ProviderError(lastClassified || classifyProviderError(new Error('unknown'), 'gemini'))
   }
 
   const reader = result.body.getReader()
