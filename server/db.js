@@ -448,3 +448,14 @@ export async function deleteUserConversation(userId, conversationId) {
   const result = db.prepare('DELETE FROM conversations WHERE id = ? AND user_id = ?').run(conversationId, userId)
   return result.changes > 0
 }
+
+export async function deleteAllUserConversations(userId) {
+  if (usePostgres) {
+    const pool = await getPg()
+    const res = await pool.query('DELETE FROM conversations WHERE user_id = $1', [userId])
+    return res.rowCount ?? 0
+  }
+  const db = getSqlite()
+  const result = db.prepare('DELETE FROM conversations WHERE user_id = ?').run(userId)
+  return result.changes
+}

@@ -7,6 +7,7 @@ import {
   authenticateUser,
   createSession,
   createUser,
+  deleteAllUserConversations,
   deleteSession,
   deleteUserConversation,
   getUserBySessionToken,
@@ -21,7 +22,7 @@ const app = express()
 const port = Number(process.env.PORT || 3001)
 const openaiKey = process.env.OPENAI_API_KEY
 const geminiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY
-const openai = openaiKey ? new OpenAI({ apiKey: openaiKey, timeout: 120_000, maxRetries: 1 }) : null
+const openai = openaiKey ? new OpenAI({ apiKey: openaiKey, timeout: 90_000, maxRetries: 0 }) : null
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
 app.disable('x-powered-by')
@@ -58,45 +59,270 @@ async function requireAuth(request, response) {
   return user
 }
 
-const GEMINI_FALLBACK_MODEL = 'gemini-3.5-flash-lite'
-const GEMINI_PREFERRED_MODELS = [
+// Explicit allowlists sorted from fast/everyday to flagship reasoning models.
+const OPENAI_DEFAULT_MODEL = 'gpt-4.1-mini'
+const OPENAI_ALLOWED_MODELS = [
+  'gpt-4.1-mini',
+  'gpt-4.1-nano',
+  'gpt-4o-mini',
+  'gpt-5-mini',
+  'gpt-5-nano',
+  'gpt-4.1',
+  'gpt-4o',
+  'gpt-5',
+  'gpt-5.1',
+  'gpt-5.2',
+  'gpt-5.4',
+  'gpt-5.5',
+  'o4-mini',
+  'o3-mini',
+  'o3',
+  'o1',
+]
+const OPENAI_EXCLUDED_PATTERN = /(transcribe|whisper|tts|realtime|live-|audio|image|healthcare|search-api|codex|embedding|moderation|babbage|davinci|-\d{4}-\d{2}-\d{2}$)/i
+
+const GEMINI_FALLBACK_MODEL = 'gemini-2.5-flash'
+const GEMINI_ALLOWED_MODELS = [
   'gemini-3.5-flash-lite',
   'gemini-3.5-flash',
   'gemini-3.1-flash-lite',
   'gemini-3-flash-preview',
+  'gemini-2.5-flash-lite',
+  'gemini-2.5-flash',
+  'gemini-2.5-pro',
+  'gemini-2.0-flash',
+  'gemini-3.1-pro-preview',
+  'gemini-3-pro-preview',
 ]
+const GEMINI_EXCLUDED_PATTERN = /(tts|image|transcribe|robotics|lyria|nano-banana|embedding|aqa|bisection|computer-use|customtools|4-neon|-\d{2}-\d{4}$)/i
 
-function isSupportedGeminiChatModel(id) {
-  if (!/^(gemini|gemma)-/.test(id)) return false
-  if (/(tts|image|transcribe|robotics|lyria|nano-banana|embedding|aqa|bisection|2\.5-flash|4-neon)/i.test(id)) return false
-  return true
+function filterAndSortModels(allIds, allowlist, excludedPattern) {
+  const unique = [...new Set(allIds)]
+  const allowedSet = new Set(allowlist)
+  const exactMatches = unique.filter((id) => allowedSet.has(id) && !excludedPattern.test(id))
+  const sortedExact = [...exactMatches].sort((a, b) => allowlist.indexOf(a) - allowlist.indexOf(b))
+  if (sortedExact.length > 0) return sortedExact
+  // Conservative fallback if provider renamed models and none of the allowlist IDs matched
+  return unique
+    .filter((id) => !excludedPattern.test(id))
+    .slice(0, 6)
 }
 
-function sortGeminiModels(models) {
-  const rank = (id) => {
-    const index = GEMINI_PREFERRED_MODELS.indexOf(id)
-    return index === -1 ? GEMINI_PREFERRED_MODELS.length : index
+function defaultModelFor(provider) {
+  return provider === 'gemini' ? GEMINI_FALLBACK_MODEL : OPENAI_DEFAULT_MODEL
+}
+
+// Runtime health tracking reflecting real API responses
+const providerHealth = {
+  openai: {
+    status: openaiKey ? 'available' : 'missing_key',
+    updatedAt: 0,
+  },
+  gemini: {
+    status: geminiKey ? 'available' : 'missing_key',
+    updatedAt: 0,
+  },
+}
+
+function setProviderHealth(provider, status) {
+  if (provider !== 'openai' && provider !== 'gemini') return
+  providerHealth[provider] = { status, updatedAt: Date.now() }
+}
+
+function getHealthSnapshot() {
+  const now = Date.now()
+  const result = {}
+  for (const name of ['openai', 'gemini']) {
+    const hasKey = name === 'openai' ? Boolean(openaiKey) : Boolean(geminiKey)
+    if (!hasKey) {
+      result[name] = { status: 'missing_key', updatedAt: now }
+      continue
+    }
+    const entry = providerHealth[name]
+    // Auto-relax temporary rate limit after 90s so UI reflects recovery opportunity
+    if (entry.status === 'rate_limit' && entry.updatedAt && now - entry.updatedAt > 90_000) {
+      result[name] = { status: 'available', updatedAt: entry.updatedAt }
+    } else {
+      result[name] = entry
+    }
   }
-  return [...models].sort((a, b) => rank(a) - rank(b) || b.localeCompare(a))
+  return result
+}
+
+function classifyProviderError(error, provider, httpStatus) {
+  const status = Number(httpStatus || error?.status || error?.statusCode || 0)
+  const raw = String(error?.message || error?.error?.message || error || '')
+  const code = String(error?.code || error?.error?.code || error?.type || '')
+  const text = `${code} ${raw}`.toLowerCase()
+  const label = provider === 'gemini' ? 'Gemini' : 'ChatGPT'
+
+  if (/missing_key|не подключён|не задан/.test(text)) {
+    return {
+      code: 'missing_key',
+      health: 'missing_key',
+      retryable: false,
+      fallbackable: true,
+      message: `${label} не настроен на сервере.`,
+    }
+  }
+  if (status === 401 || status === 403 || /invalid_api_key|incorrect api key|permission_denied|api key not valid|unauthenticated/.test(text)) {
+    return {
+      code: 'invalid_key',
+      health: 'invalid_key',
+      retryable: false,
+      fallbackable: true,
+      message: `${label} временно недоступен из-за ошибки авторизации.`,
+    }
+  }
+  if (/insufficient_quota|no credits|billing|exceeded your current quota|credit balance|quota exceeded|payment required/.test(text) || status === 402) {
+    return {
+      code: 'quota',
+      health: 'quota',
+      retryable: false,
+      fallbackable: true,
+      message: `У ${label} закончился лимит или баланс. Попробуйте другой ИИ.`,
+    }
+  }
+  if (status === 429 || /rate.?limit|too many requests|resource_exhausted/.test(text)) {
+    return {
+      code: 'rate_limit',
+      health: 'rate_limit',
+      retryable: true,
+      fallbackable: true,
+      message: `${label} временно перегружен. Подождите пару секунд и повторите попытку.`,
+    }
+  }
+  if (status === 404 || /model_not_found|does not exist|not found/.test(text)) {
+    return {
+      code: 'model_unavailable',
+      health: 'available',
+      retryable: false,
+      fallbackable: true,
+      message: `Выбранная модель ${label} сейчас недоступна. Выберите другую модель в списке.`,
+    }
+  }
+  if (/safety|block|blocked|content_policy|policy/.test(text)) {
+    return {
+      code: 'blocked',
+      health: 'available',
+      retryable: false,
+      fallbackable: false,
+      message: `${label} не смог обработать этот запрос из-за ограничений безопасности. Попробуйте переформулировать.`,
+    }
+  }
+  if (/timeout|timed out|etimedout|aborterror/.test(text) || status === 408 || status === 504) {
+    return {
+      code: 'timeout',
+      health: 'unavailable',
+      retryable: true,
+      fallbackable: true,
+      message: `${label} слишком долго отвечает. Попробуйте ещё раз.`,
+    }
+  }
+  if (status >= 500 || /overloaded|service unavailable|bad gateway|internal error/.test(text)) {
+    return {
+      code: 'server_error',
+      health: 'unavailable',
+      retryable: true,
+      fallbackable: true,
+      message: `Сервис ${label} временно недоступен. Повторите попытку чуть позже.`,
+    }
+  }
+  if (/fetch failed|network|econnreset|enotfound|socket/.test(text)) {
+    return {
+      code: 'network_error',
+      health: 'unavailable',
+      retryable: true,
+      fallbackable: true,
+      message: `Не удалось связаться с ${label}. Проверьте подключение и попробуйте снова.`,
+    }
+  }
+  return {
+    code: 'unknown',
+    health: 'unavailable',
+    retryable: false,
+    fallbackable: true,
+    message: `${label} не смог выполнить запрос. Попробуйте повторить или выбрать другой ИИ.`,
+  }
+}
+
+class ProviderError extends Error {
+  constructor(classified) {
+    super(classified.message)
+    this.name = 'ProviderError'
+    this.code = classified.code
+    this.health = classified.health
+    this.retryable = classified.retryable
+    this.fallbackable = classified.fallbackable
+  }
+}
+
+function sleep(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException('Aborted', 'AbortError'))
+      return
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    const onAbort = () => {
+      clearTimeout(timer)
+      reject(new DOMException('Aborted', 'AbortError'))
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
 }
 
 let modelCache = { expiresAt: 0, value: null }
 let modelLoadPromise = null
 async function getProviderData() {
-  if (modelCache.value && modelCache.expiresAt > Date.now()) return modelCache.value
+  if (modelCache.value && modelCache.expiresAt > Date.now()) {
+    return { ...modelCache.value, health: getHealthSnapshot() }
+  }
   if (modelLoadPromise) return modelLoadPromise
   modelLoadPromise = Promise.all([
-    openai ? openai.models.list().then((page) => ({ models: page.data.map((model) => model.id).filter((id) => /^(gpt-|o[1-9])/.test(id)).sort().reverse(), error: null })).catch((error) => ({ models: [], error: error?.status === 401 ? 'invalid_key' : 'unavailable' })) : Promise.resolve({ models: [], error: 'missing_key' }),
-    geminiKey ? fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(geminiKey)}`).then(async (result) => {
-      if (!result.ok) return { models: [], error: result.status === 401 || result.status === 403 ? 'invalid_key' : 'unavailable' }
-      const data = await result.json()
-      const all = (data.models ?? [])
-        .filter((model) => model.supportedGenerationMethods?.includes('generateContent'))
-        .map((model) => model.name.replace(/^models\//, ''))
-      const chatModels = sortGeminiModels(all.filter(isSupportedGeminiChatModel))
-      const models = chatModels.length ? chatModels : sortGeminiModels(all)
-      return { models, error: models.length ? null : 'no_models' }
-    }).catch(() => ({ models: [], error: 'unavailable' })) : Promise.resolve({ models: [], error: 'missing_key' }),
+    openai
+      ? openai.models.list()
+          .then((page) => {
+            const all = page.data.map((model) => model.id).filter((id) => /^(gpt-|o[1-9])/.test(id))
+            const models = filterAndSortModels(all, OPENAI_ALLOWED_MODELS, OPENAI_EXCLUDED_PATTERN)
+            if (providerHealth.openai.status === 'invalid_key' || providerHealth.openai.status === 'unavailable') {
+              setProviderHealth('openai', 'available')
+            }
+            return { models, error: null }
+          })
+          .catch((error) => {
+            const classified = classifyProviderError(error, 'openai')
+            setProviderHealth('openai', classified.health)
+            return { models: [], error: classified.code }
+          })
+      : Promise.resolve({ models: [], error: 'missing_key' }),
+    geminiKey
+      ? fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(geminiKey)}`)
+          .then(async (result) => {
+            if (!result.ok) {
+              const classified = classifyProviderError(null, 'gemini', result.status)
+              setProviderHealth('gemini', classified.health)
+              return { models: [], error: classified.code }
+            }
+            const data = await result.json()
+            const all = (data.models ?? [])
+              .filter((model) => model.supportedGenerationMethods?.includes('generateContent'))
+              .map((model) => model.name.replace(/^models\//, ''))
+            const models = filterAndSortModels(all, GEMINI_ALLOWED_MODELS, GEMINI_EXCLUDED_PATTERN)
+            if (providerHealth.gemini.status === 'invalid_key' || providerHealth.gemini.status === 'unavailable') {
+              setProviderHealth('gemini', 'available')
+            }
+            return { models, error: models.length ? null : 'model_unavailable' }
+          })
+          .catch((error) => {
+            const classified = classifyProviderError(error, 'gemini')
+            setProviderHealth('gemini', classified.health)
+            return { models: [], error: classified.code }
+          })
+      : Promise.resolve({ models: [], error: 'missing_key' }),
   ]).then(([openaiResult, geminiResult]) => {
     const value = {
       openai: openaiResult.models,
@@ -104,6 +330,7 @@ async function getProviderData() {
       credentials: { openai: Boolean(openaiKey), gemini: Boolean(geminiKey) },
       providers: { openai: openaiResult.models.length > 0, gemini: geminiResult.models.length > 0 },
       errors: { openai: openaiResult.error, gemini: geminiResult.error },
+      health: getHealthSnapshot(),
     }
     modelCache = { expiresAt: Date.now() + 60_000, value }
     return value
@@ -114,17 +341,24 @@ async function getProviderData() {
 app.get('/api/status', async (_request, response) => {
   response.setHeader('Cache-Control', 'no-store')
   const data = await getProviderData()
-  response.json({ providers: data.providers, credentials: data.credentials, errors: data.errors })
+  response.json({
+    providers: data.providers,
+    credentials: data.credentials,
+    errors: data.errors,
+    health: getHealthSnapshot(),
+  })
 })
 
 app.get('/api/models', async (_request, response) => {
   const data = await getProviderData()
   response.setHeader('Cache-Control', 'private, max-age=60')
-  response.json(data)
+  response.json({ ...data, health: getHealthSnapshot() })
 })
 
 function writeEvent(response, payload) {
-  response.write(`data: ${JSON.stringify(payload)}\n\n`)
+  if (!response.writableEnded) {
+    response.write(`data: ${JSON.stringify(payload)}\n\n`)
+  }
 }
 
 function validateMessages(value) {
@@ -156,15 +390,29 @@ function chooseProvider(messages) {
   if (!openaiKey && geminiKey) return 'gemini'
   if (!geminiKey && openaiKey) return 'openai'
   if (!openaiKey && !geminiKey) return null
+  const health = getHealthSnapshot()
   const prompt = messages.at(-1)?.content.toLowerCase() ?? ''
-  if (/brainstorm|creative|story|poem|visual|imagine|иде|придум|истори|стих|креатив|дизайн/.test(prompt)) return 'gemini'
-  return 'openai'
+  const prefersGemini = /brainstorm|creative|story|poem|visual|imagine|иде|придум|истори|стих|креатив|дизайн/.test(prompt)
+  const preferred = prefersGemini ? 'gemini' : 'openai'
+  const secondary = preferred === 'gemini' ? 'openai' : 'gemini'
+  // If preferred provider is known to be out of quota or has an invalid key, start directly with the healthy one
+  if (['quota', 'invalid_key', 'missing_key'].includes(health[preferred]?.status) && health[secondary]?.status === 'available') {
+    return secondary
+  }
+  return preferred
 }
 
-async function streamOpenAI(response, messages, model, signal, memory, webSearch) {
-  if (!openai) throw new Error('OpenAI не подключён: добавьте OPENAI_API_KEY в окружение сервера.')
-  const stream = await openai.responses.create({
-    model: model || 'gpt-4.1-mini',
+function parseGenerationOptions(body) {
+  const rawTemp = Number(body?.temperature)
+  const temperature = Number.isFinite(rawTemp) ? Math.min(2, Math.max(0, rawTemp)) : 0.7
+  const rawMax = Number(body?.maxTokens)
+  const maxTokens = Number.isFinite(rawMax) ? Math.min(8192, Math.max(128, Math.round(rawMax))) : undefined
+  return { temperature, maxTokens }
+}
+
+async function openOpenAIStream(messages, model, signal, memory, webSearch, genOpts) {
+  const params = {
+    model: model || OPENAI_DEFAULT_MODEL,
     input: messages.map(({ role, content, attachments }) => ({
       role,
       content: role === 'user' && attachments.length
@@ -173,87 +421,206 @@ async function streamOpenAI(response, messages, model, signal, memory, webSearch
     })),
     instructions: memory || undefined,
     tools: webSearch ? [{ type: 'web_search' }] : undefined,
+    temperature: genOpts.temperature,
+    max_output_tokens: genOpts.maxTokens,
     stream: true,
     store: false,
-  }, { signal })
-  for await (const event of stream) {
-    if (event.type === 'response.output_text.delta' && event.delta) {
-      writeEvent(response, { type: 'delta', text: event.delta, provider: 'openai' })
+  }
+  return openai.responses.create(params, { signal })
+}
+
+async function streamOpenAI(response, messages, model, signal, memory, webSearch, genOpts, targetProvider, onFirstDelta) {
+  if (!openai) {
+    throw new ProviderError(classifyProviderError(new Error('missing_key'), 'openai'))
+  }
+  const maxAttempts = 3 // initial + 2 retries on transient rate limits
+  let stream = null
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      stream = await openOpenAIStream(messages, model, signal, memory, webSearch, genOpts)
+      break
+    } catch (error) {
+      if (signal.aborted) throw error
+      const classified = classifyProviderError(error, 'openai')
+      setProviderHealth('openai', classified.health)
+      if (classified.code === 'rate_limit' && attempt < maxAttempts) {
+        await sleep(attempt === 1 ? 1200 : 2200, signal)
+        continue
+      }
+      throw new ProviderError(classified)
     }
-    if (event.type === 'response.failed' || event.type === 'error') {
-      throw new Error('OpenAI не смог завершить запрос. Проверьте доступность модели и ключ API.')
+  }
+
+  let emitted = false
+  try {
+    for await (const event of stream) {
+      if (event.type === 'response.output_text.delta' && event.delta) {
+        if (!emitted) {
+          emitted = true
+          onFirstDelta?.()
+        }
+        writeEvent(response, { type: 'delta', text: event.delta, provider: targetProvider, actualProvider: 'openai' })
+      }
+      if (event.type === 'response.failed' || event.type === 'error') {
+        const classified = classifyProviderError(event.error || new Error(event.message || 'server_error'), 'openai')
+        setProviderHealth('openai', classified.health)
+        throw new ProviderError(classified)
+      }
     }
+    setProviderHealth('openai', 'available')
+  } catch (error) {
+    if (error instanceof ProviderError) throw error
+    if (signal.aborted) throw error
+    const classified = classifyProviderError(error, 'openai')
+    setProviderHealth('openai', classified.health)
+    throw new ProviderError(classified)
   }
 }
 
-async function openGeminiStream(modelName, history, signal, memory, webSearch) {
+async function openGeminiStream(modelName, history, signal, memory, webSearch, genOpts) {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(geminiKey)}`
+  const generationConfig = { temperature: genOpts.temperature }
+  if (genOpts.maxTokens) generationConfig.maxOutputTokens = genOpts.maxTokens
   return fetch(url, {
-    method: 'POST', signal, headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ contents: history, generationConfig: { temperature: 0.7 }, systemInstruction: memory ? { parts: [{ text: memory }] } : undefined, tools: webSearch ? [{ googleSearch: {} }] : undefined }),
+    method: 'POST',
+    signal,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      contents: history,
+      generationConfig,
+      systemInstruction: memory ? { parts: [{ text: memory }] } : undefined,
+      tools: webSearch ? [{ googleSearch: {} }] : undefined,
+    }),
   })
 }
 
-async function streamGemini(response, messages, model, signal, memory, webSearch) {
-  if (!geminiKey) throw new Error('Gemini не подключён: добавьте GEMINI_API_KEY в окружение сервера.')
+async function streamGemini(response, messages, model, signal, memory, webSearch, genOpts, targetProvider, onFirstDelta) {
+  if (!geminiKey) {
+    throw new ProviderError(classifyProviderError(new Error('missing_key'), 'gemini'))
+  }
   const history = messages.map(({ role, content, attachments }) => ({
     role: role === 'assistant' ? 'model' : 'user',
-    parts: [{ text: content }, ...attachments.map((attachment) => ({ inline_data: { mime_type: attachment.mimeType, data: attachment.data.split(',').at(-1) } }))],
+    parts: [
+      { text: content },
+      ...attachments.map((attachment) => ({
+        inline_data: { mime_type: attachment.mimeType, data: attachment.data.split(',').at(-1) },
+      })),
+    ],
   }))
   const requestedModel = (model || GEMINI_FALLBACK_MODEL).replace(/^models\//, '')
-  let result = await openGeminiStream(requestedModel, history, signal, memory, webSearch)
-  if ((result.status === 404 || result.status === 429) && requestedModel !== GEMINI_FALLBACK_MODEL) {
-    result = await openGeminiStream(GEMINI_FALLBACK_MODEL, history, signal, memory, webSearch)
-  }
-  if (!result.ok || !result.body) {
-    const errorText = await result.text().catch(() => '')
-    if (result.status === 401 || result.status === 403) {
-      throw new Error('Gemini отклонил ключ API. Проверьте GEMINI_API_KEY.')
+  const maxAttempts = 3 // initial + 2 retries on transient rate limits
+  let result = null
+  let activeModel = requestedModel
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      result = await openGeminiStream(activeModel, history, signal, memory, webSearch, genOpts)
+    } catch (error) {
+      if (signal.aborted) throw error
+      const classified = classifyProviderError(error, 'gemini')
+      setProviderHealth('gemini', classified.health)
+      if (classified.retryable && attempt < maxAttempts) {
+        await sleep(attempt === 1 ? 1200 : 2200, signal)
+        continue
+      }
+      throw new ProviderError(classified)
     }
+
+    if (result.ok && result.body) break
+
+    const errorText = await result.text().catch(() => '')
     let detail = ''
     try {
       const parsed = JSON.parse(errorText)
       if (typeof parsed?.error?.message === 'string') detail = parsed.error.message.split('\n')[0]
-    } catch { /* ignore non-JSON error body */ }
-    throw new Error(detail ? `Gemini: ${detail}` : 'Gemini не смог завершить запрос. Проверьте модель, лимиты и подключение.')
+    } catch { /* ignore non-JSON body */ }
+
+    const classified = classifyProviderError(new Error(detail), 'gemini', result.status)
+    setProviderHealth('gemini', classified.health)
+
+    if ((result.status === 404 || (classified.code === 'rate_limit' && attempt === 1)) && activeModel !== GEMINI_FALLBACK_MODEL) {
+      activeModel = GEMINI_FALLBACK_MODEL
+      await sleep(900, signal)
+      continue
+    }
+    if (classified.code === 'rate_limit' && attempt < maxAttempts) {
+      await sleep(attempt === 1 ? 1400 : 2400, signal)
+      continue
+    }
+    throw new ProviderError(classified)
   }
+
   const reader = result.body.getReader()
   const decoder = new TextDecoder()
   let buffer = ''
-  while (true) {
-    const { value, done } = await reader.read()
-    if (done) break
-    buffer += decoder.decode(value, { stream: true })
-    const lines = buffer.split('\n')
-    buffer = lines.pop() ?? ''
-    for (const line of lines) {
-      if (!line.startsWith('data: ')) continue
-      try {
-        const chunk = JSON.parse(line.slice(6))
-        const text = (chunk.candidates?.[0]?.content?.parts ?? []).map((part) => part.text ?? '').join('')
-        if (text) writeEvent(response, { type: 'delta', text, provider: 'gemini' })
-        if (chunk.promptFeedback?.blockReason) throw new Error('Gemini не обработал этот запрос. Измените формулировку и попробуйте снова.')
-      } catch (error) {
-        if (error instanceof SyntaxError) continue
-        throw error
+  let emitted = false
+  try {
+    while (true) {
+      const { value, done } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      const lines = buffer.split('\n')
+      buffer = lines.pop() ?? ''
+      for (const line of lines) {
+        if (!line.startsWith('data: ')) continue
+        try {
+          const chunk = JSON.parse(line.slice(6))
+          const text = (chunk.candidates?.[0]?.content?.parts ?? []).map((part) => part.text ?? '').join('')
+          if (text) {
+            if (!emitted) {
+              emitted = true
+              onFirstDelta?.()
+            }
+            writeEvent(response, { type: 'delta', text, provider: targetProvider, actualProvider: 'gemini' })
+          }
+          if (chunk.promptFeedback?.blockReason) {
+            throw new ProviderError(classifyProviderError(new Error('blocked'), 'gemini'))
+          }
+        } catch (error) {
+          if (error instanceof SyntaxError) continue
+          throw error
+        }
       }
     }
+    setProviderHealth('gemini', 'available')
+  } catch (error) {
+    if (error instanceof ProviderError) throw error
+    if (signal.aborted) throw error
+    const classified = classifyProviderError(error, 'gemini')
+    setProviderHealth('gemini', classified.health)
+    throw new ProviderError(classified)
   }
+}
+
+function runSingleProvider(response, providerName, messages, model, signal, memory, webSearch, genOpts, targetProvider, onFirstDelta) {
+  return providerName === 'gemini'
+    ? streamGemini(response, messages, model, signal, memory, webSearch, genOpts, targetProvider, onFirstDelta)
+    : streamOpenAI(response, messages, model, signal, memory, webSearch, genOpts, targetProvider, onFirstDelta)
 }
 
 app.post('/api/chat', async (request, response) => {
   const messages = validateMessages(request.body?.messages)
   if (!messages) return response.status(400).json({ error: 'Сообщение пустое или имеет неподдерживаемый формат.' })
   const requested = request.body?.provider
-  const provider = requested === 'auto' ? chooseProvider(messages) : requested
-  if (!['openai', 'gemini', 'multi'].includes(provider)) return response.status(400).json({ error: 'Выберите поддерживаемого AI-провайдера.' })
-  if (provider === 'multi' && (!openaiKey || !geminiKey)) {
-    return response.status(503).json({ error: 'Для сравнения ответов подключите оба ключа: OPENAI_API_KEY и GEMINI_API_KEY.' })
+  const isAuto = requested === 'auto'
+  const primary = isAuto ? chooseProvider(messages) : requested
+  if (!['openai', 'gemini', 'multi'].includes(primary)) {
+    return response.status(400).json({ error: 'Выберите поддерживаемого AI-провайдера.' })
   }
-  if (provider === 'openai' && !openaiKey) return response.status(503).json({ error: 'OpenAI не подключён. Добавьте OPENAI_API_KEY в окружение сервера.' })
-  if (provider === 'gemini' && !geminiKey) return response.status(503).json({ error: 'Gemini не подключён. Добавьте GEMINI_API_KEY в окружение сервера.' })
+  if (primary === 'multi' && (!openaiKey || !geminiKey)) {
+    return response.status(503).json({ error: 'Для сравнения ответов подключите оба сервиса на сервере.' })
+  }
+  if (primary === 'openai' && !openaiKey) {
+    return response.status(503).json({ error: 'ChatGPT сейчас не подключён на сервере.' })
+  }
+  if (primary === 'gemini' && !geminiKey) {
+    return response.status(503).json({ error: 'Gemini сейчас не подключён на сервере.' })
+  }
+
   const memory = typeof request.body?.memory === 'string' ? request.body.memory.slice(0, 3000) : ''
   const webSearch = request.body?.webSearch === true
+  const genOpts = parseGenerationOptions(request.body)
+  const reqModels = request.body?.models && typeof request.body.models === 'object' ? request.body.models : {}
 
   response.setHeader('Content-Type', 'text/event-stream; charset=utf-8')
   response.setHeader('Cache-Control', 'no-cache, no-transform')
@@ -262,28 +629,120 @@ app.post('/api/chat', async (request, response) => {
   const controller = new AbortController()
   response.on('close', () => { if (!response.writableEnded) controller.abort() })
 
-  const runs = provider === 'multi'
-    ? [streamOpenAI(response, messages, request.body?.models?.openai, controller.signal, memory, webSearch), streamGemini(response, messages, request.body?.models?.gemini, controller.signal, memory, webSearch)]
-    : [provider === 'gemini'
-      ? streamGemini(response, messages, request.body?.model, controller.signal, memory, webSearch)
-      : streamOpenAI(response, messages, request.body?.model, controller.signal, memory, webSearch)]
-  const providers = provider === 'multi' ? ['openai', 'gemini'] : [provider]
-  await Promise.all(runs.map(async (run, index) => {
-    try {
-      await run
-      writeEvent(response, { type: 'done', provider: providers[index] })
-    } catch (error) {
-      if (!controller.signal.aborted) {
-        const providerName = providers[index] === 'gemini' ? 'Gemini' : 'OpenAI'
-        const message = error?.status === 401 || error?.status === 403
-          ? `${providerName} отклонил ключ API. Проверьте настройки подключения.`
-          : error instanceof Error && !/api.?key|authorization|bearer/i.test(error.message)
-            ? error.message
-            : `${providerName} не смог выполнить запрос. Проверьте ключ, модель и лимиты API.`
-        writeEvent(response, { type: 'error', provider: providers[index], message })
+  if (primary === 'multi') {
+    const targets = ['openai', 'gemini']
+    await Promise.all(targets.map(async (target) => {
+      const targetModel = reqModels[target] || defaultModelFor(target)
+      try {
+        await runSingleProvider(response, target, messages, targetModel, controller.signal, memory, webSearch, genOpts, target)
+        writeEvent(response, { type: 'done', provider: target, model: targetModel, health: getHealthSnapshot() })
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          const classified = error instanceof ProviderError ? error : classifyProviderError(error, target)
+          writeEvent(response, {
+            type: 'error',
+            provider: target,
+            code: classified.code,
+            message: classified.message,
+            health: getHealthSnapshot(),
+          })
+        }
       }
+    }))
+    if (!response.writableEnded) response.end()
+    return
+  }
+
+  const primaryModel = isAuto
+    ? (reqModels[primary] || request.body?.model || defaultModelFor(primary))
+    : (request.body?.model || reqModels[primary] || defaultModelFor(primary))
+  const secondary = primary === 'gemini' ? 'openai' : 'gemini'
+  const secondaryAvailable = secondary === 'gemini' ? Boolean(geminiKey) : Boolean(openaiKey)
+  const secondaryModel = reqModels[secondary] || defaultModelFor(secondary)
+
+  let emittedAny = false
+  try {
+    await runSingleProvider(
+      response,
+      primary,
+      messages,
+      primaryModel,
+      controller.signal,
+      memory,
+      webSearch,
+      genOpts,
+      primary,
+      () => { emittedAny = true },
+    )
+    writeEvent(response, {
+      type: 'done',
+      provider: primary,
+      actualProvider: primary,
+      model: primaryModel,
+      health: getHealthSnapshot(),
+    })
+  } catch (error) {
+    if (controller.signal.aborted) {
+      if (!response.writableEnded) response.end()
+      return
     }
-  }))
+    const classified = error instanceof ProviderError ? error : classifyProviderError(error, primary)
+    if (isAuto && secondaryAvailable && !emittedAny && classified.fallbackable) {
+      writeEvent(response, {
+        type: 'fallback',
+        from: primary,
+        to: secondary,
+        provider: primary,
+        actualProvider: secondary,
+        model: secondaryModel,
+        reason: classified.code,
+        health: getHealthSnapshot(),
+      })
+      try {
+        await runSingleProvider(
+          response,
+          secondary,
+          messages,
+          secondaryModel,
+          controller.signal,
+          memory,
+          webSearch,
+          genOpts,
+          primary,
+        )
+        writeEvent(response, {
+          type: 'done',
+          provider: primary,
+          actualProvider: secondary,
+          model: secondaryModel,
+          health: getHealthSnapshot(),
+        })
+      } catch (fallbackError) {
+        if (!controller.signal.aborted) {
+          const fallbackClassified = fallbackError instanceof ProviderError
+            ? fallbackError
+            : classifyProviderError(fallbackError, secondary)
+          writeEvent(response, {
+            type: 'error',
+            provider: primary,
+            actualProvider: secondary,
+            code: fallbackClassified.code,
+            message: fallbackClassified.message,
+            health: getHealthSnapshot(),
+          })
+        }
+      }
+    } else {
+      writeEvent(response, {
+        type: 'error',
+        provider: primary,
+        code: classified.code,
+        message: classified.message,
+        health: getHealthSnapshot(),
+      })
+    }
+  }
+
   if (!response.writableEnded) response.end()
 })
 
@@ -381,6 +840,13 @@ app.delete('/api/conversations/:id', async (request, response) => {
   if (!user) return
   const deleted = await deleteUserConversation(user.id, String(request.params.id || ''))
   return response.json({ ok: true, deleted })
+})
+
+app.delete('/api/conversations', async (request, response) => {
+  const user = await requireAuth(request, response)
+  if (!user) return
+  const deletedCount = await deleteAllUserConversations(user.id)
+  return response.json({ ok: true, deletedCount })
 })
 
 if (process.env.NODE_ENV === 'production' && !process.env.VERCEL) {
