@@ -405,9 +405,23 @@ function parseGenerationOptions(body) {
   return { temperature, maxTokens }
 }
 
+function logProviderError(provider, model, attempt, maxAttempts, httpStatus, classified, rawError) {
+  const rawMessage = rawError instanceof Error
+    ? rawError.message
+    : typeof rawError === 'string'
+      ? rawError
+      : String(rawError ?? '')
+  const status = httpStatus || rawError?.status || rawError?.statusCode || 'n/a'
+  const cleanRaw = rawMessage.replace(/(AIza[0-9A-Za-z_-]+|sk-[0-9A-Za-z_-]+)/g, '[redacted]').slice(0, 500)
+  console.error(
+    `[ArtAI][${provider}] model=${model || 'default'} status=${status} code=${classified.code} attempt=${attempt}/${maxAttempts} message=${JSON.stringify(cleanRaw)}`,
+  )
+}
+
 async function openOpenAIStream(messages, model, signal, memory, webSearch, genOpts) {
+  const requestedModel = model || OPENAI_DEFAULT_MODEL
   const params = {
-    model: model || OPENAI_DEFAULT_MODEL,
+    model: requestedModel,
     input: messages.map(({ role, content, attachments }) => ({
       role,
       content: role === 'user' && attachments.length
@@ -428,15 +442,17 @@ async function streamOpenAI(response, messages, model, signal, memory, webSearch
   if (!openai) {
     throw new ProviderError(classifyProviderError(new Error('missing_key'), 'openai'))
   }
+  const requestedModel = model || OPENAI_DEFAULT_MODEL
   const maxAttempts = 3 // initial + 2 retries on transient rate limits
   let stream = null
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     try {
-      stream = await openOpenAIStream(messages, model, signal, memory, webSearch, genOpts)
+      stream = await openOpenAIStream(messages, requestedModel, signal, memory, webSearch, genOpts)
       break
     } catch (error) {
       if (signal.aborted) throw error
       const classified = classifyProviderError(error, 'openai')
+      logProviderError('openai', requestedModel, attempt, maxAttempts, error?.status || error?.statusCode, classified, error)
       setProviderHealth('openai', classified.health)
       if (classified.code === 'rate_limit' && attempt < maxAttempts) {
         await sleep(attempt === 1 ? 1200 : 2200, signal)
@@ -457,7 +473,9 @@ async function streamOpenAI(response, messages, model, signal, memory, webSearch
         writeEvent(response, { type: 'delta', text: event.delta, provider: targetProvider, actualProvider: 'openai' })
       }
       if (event.type === 'response.failed' || event.type === 'error') {
-        const classified = classifyProviderError(event.error || new Error(event.message || 'server_error'), 'openai')
+        const rawErr = event.error || new Error(event.message || 'server_error')
+        const classified = classifyProviderError(rawErr, 'openai')
+        logProviderError('openai', requestedModel, maxAttempts, maxAttempts, rawErr?.status, classified, rawErr)
         setProviderHealth('openai', classified.health)
         throw new ProviderError(classified)
       }
@@ -467,6 +485,7 @@ async function streamOpenAI(response, messages, model, signal, memory, webSearch
     if (error instanceof ProviderError) throw error
     if (signal.aborted) throw error
     const classified = classifyProviderError(error, 'openai')
+    logProviderError('openai', requestedModel, maxAttempts, maxAttempts, error?.status, classified, error)
     setProviderHealth('openai', classified.health)
     throw new ProviderError(classified)
   }
@@ -505,14 +524,14 @@ async function streamGemini(response, messages, model, signal, memory, webSearch
   const requestedModel = (model || GEMINI_FALLBACK_MODEL).replace(/^models\//, '')
   const maxAttempts = 3 // initial + 2 retries on transient rate limits
   let result = null
-  let activeModel = requestedModel
 
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     try {
-      result = await openGeminiStream(activeModel, history, signal, memory, webSearch, genOpts)
+      result = await openGeminiStream(requestedModel, history, signal, memory, webSearch, genOpts)
     } catch (error) {
       if (signal.aborted) throw error
       const classified = classifyProviderError(error, 'gemini')
+      logProviderError('gemini', requestedModel, attempt, maxAttempts, undefined, classified, error)
       setProviderHealth('gemini', classified.health)
       if (classified.retryable && attempt < maxAttempts) {
         await sleep(attempt === 1 ? 1200 : 2200, signal)
@@ -531,13 +550,10 @@ async function streamGemini(response, messages, model, signal, memory, webSearch
     } catch { /* ignore non-JSON body */ }
 
     const classified = classifyProviderError(new Error(detail), 'gemini', result.status)
+    logProviderError('gemini', requestedModel, attempt, maxAttempts, result.status, classified, detail || errorText)
     setProviderHealth('gemini', classified.health)
 
-    if ((result.status === 404 || (classified.code === 'rate_limit' && attempt === 1)) && activeModel !== GEMINI_FALLBACK_MODEL) {
-      activeModel = GEMINI_FALLBACK_MODEL
-      await sleep(900, signal)
-      continue
-    }
+    // Retry the exact requested model on transient rate limits (no silent remapping)
     if (classified.code === 'rate_limit' && attempt < maxAttempts) {
       await sleep(attempt === 1 ? 1400 : 2400, signal)
       continue
