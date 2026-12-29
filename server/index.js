@@ -59,30 +59,21 @@ async function requireAuth(request, response) {
   return user
 }
 
-// Explicit allowlists sorted from fast/everyday to flagship reasoning models.
+// Preferred primary models pinned in the "Основные" optgroup; all API models are still returned.
 const OPENAI_DEFAULT_MODEL = 'gpt-4.1-mini'
-const OPENAI_ALLOWED_MODELS = [
+const OPENAI_PRIMARY_MODELS = [
   'gpt-4.1-mini',
-  'gpt-4.1-nano',
   'gpt-4o-mini',
-  'gpt-5-mini',
-  'gpt-5-nano',
   'gpt-4.1',
   'gpt-4o',
-  'gpt-5',
   'gpt-5.1',
   'gpt-5.2',
   'gpt-5.4',
   'gpt-5.5',
-  'o4-mini',
-  'o3-mini',
-  'o3',
-  'o1',
 ]
-const OPENAI_EXCLUDED_PATTERN = /(transcribe|whisper|tts|realtime|live-|audio|image|healthcare|search-api|codex|embedding|moderation|babbage|davinci|-\d{4}-\d{2}-\d{2}$)/i
 
 const GEMINI_FALLBACK_MODEL = 'gemini-2.5-flash'
-const GEMINI_ALLOWED_MODELS = [
+const GEMINI_PRIMARY_MODELS = [
   'gemini-3.5-flash-lite',
   'gemini-3.5-flash',
   'gemini-3.1-flash-lite',
@@ -90,22 +81,27 @@ const GEMINI_ALLOWED_MODELS = [
   'gemini-2.5-flash-lite',
   'gemini-2.5-flash',
   'gemini-2.5-pro',
-  'gemini-2.0-flash',
   'gemini-3.1-pro-preview',
-  'gemini-3-pro-preview',
 ]
-const GEMINI_EXCLUDED_PATTERN = /(tts|image|transcribe|robotics|lyria|nano-banana|embedding|aqa|bisection|computer-use|customtools|4-neon|-\d{2}-\d{4}$)/i
 
-function filterAndSortModels(allIds, allowlist, excludedPattern) {
+function sortOpenAIModels(allIds) {
   const unique = [...new Set(allIds)]
-  const allowedSet = new Set(allowlist)
-  const exactMatches = unique.filter((id) => allowedSet.has(id) && !excludedPattern.test(id))
-  const sortedExact = [...exactMatches].sort((a, b) => allowlist.indexOf(a) - allowlist.indexOf(b))
-  if (sortedExact.length > 0) return sortedExact
-  // Conservative fallback if provider renamed models and none of the allowlist IDs matched
-  return unique
-    .filter((id) => !excludedPattern.test(id))
-    .slice(0, 6)
+  const primarySet = new Set(OPENAI_PRIMARY_MODELS)
+  const primary = OPENAI_PRIMARY_MODELS.filter((id) => unique.includes(id))
+  const rest = unique.filter((id) => !primarySet.has(id)).sort((a, b) => a.localeCompare(b))
+  return [...primary, ...rest]
+}
+
+function sortGeminiModels(allIds) {
+  const unique = [...new Set(allIds)]
+  const primaryFixed = GEMINI_PRIMARY_MODELS.filter((id) => unique.includes(id))
+  const gemini4 = unique
+    .filter((id) => /^gemini-4-/i.test(id) && !GEMINI_PRIMARY_MODELS.includes(id))
+    .sort((a, b) => a.localeCompare(b))
+  const primary = [...primaryFixed, ...gemini4]
+  const primarySet = new Set(primary)
+  const rest = unique.filter((id) => !primarySet.has(id)).sort((a, b) => a.localeCompare(b))
+  return [...primary, ...rest]
 }
 
 function defaultModelFor(provider) {
@@ -286,8 +282,8 @@ async function getProviderData() {
     openai
       ? openai.models.list()
           .then((page) => {
-            const all = page.data.map((model) => model.id).filter((id) => /^(gpt-|o[1-9])/.test(id))
-            const models = filterAndSortModels(all, OPENAI_ALLOWED_MODELS, OPENAI_EXCLUDED_PATTERN)
+            const all = page.data.map((model) => model.id)
+            const models = sortOpenAIModels(all)
             if (providerHealth.openai.status === 'invalid_key' || providerHealth.openai.status === 'unavailable') {
               setProviderHealth('openai', 'available')
             }
@@ -309,9 +305,8 @@ async function getProviderData() {
             }
             const data = await result.json()
             const all = (data.models ?? [])
-              .filter((model) => model.supportedGenerationMethods?.includes('generateContent'))
               .map((model) => model.name.replace(/^models\//, ''))
-            const models = filterAndSortModels(all, GEMINI_ALLOWED_MODELS, GEMINI_EXCLUDED_PATTERN)
+            const models = sortGeminiModels(all)
             if (providerHealth.gemini.status === 'invalid_key' || providerHealth.gemini.status === 'unavailable') {
               setProviderHealth('gemini', 'available')
             }

@@ -98,6 +98,44 @@ const STORAGE_KEY = 'artai.workspace.v1'
 const THEME_KEY = 'artai.theme.v1'
 const GEN_SETTINGS_KEY = 'artai.gen.v1'
 const modelDefaults: Record<ModelProvider, string> = { openai: 'gpt-4.1-mini', gemini: 'gemini-2.5-flash' }
+const OPENAI_PRIMARY_MODELS = [
+  'gpt-4.1-mini',
+  'gpt-4o-mini',
+  'gpt-4.1',
+  'gpt-4o',
+  'gpt-5.1',
+  'gpt-5.2',
+  'gpt-5.4',
+  'gpt-5.5',
+]
+const GEMINI_PRIMARY_MODELS = [
+  'gemini-3.5-flash-lite',
+  'gemini-3.5-flash',
+  'gemini-3.1-flash-lite',
+  'gemini-3-flash-preview',
+  'gemini-2.5-flash-lite',
+  'gemini-2.5-flash',
+  'gemini-2.5-pro',
+  'gemini-3.1-pro-preview',
+]
+
+function partitionModels(provider: ModelProvider, modelList: string[]) {
+  const unique = [...new Set(modelList)]
+  if (provider === 'openai') {
+    const primary = OPENAI_PRIMARY_MODELS.filter((id) => unique.includes(id))
+    const primarySet = new Set(primary)
+    const rest = unique.filter((id) => !primarySet.has(id)).sort((a, b) => a.localeCompare(b))
+    return { primary, rest }
+  }
+  const fixedPrimary = GEMINI_PRIMARY_MODELS.filter((id) => unique.includes(id))
+  const gemini4 = unique
+    .filter((id) => /^gemini-4-/i.test(id) && !GEMINI_PRIMARY_MODELS.includes(id))
+    .sort((a, b) => a.localeCompare(b))
+  const primary = [...fixedPrimary, ...gemini4]
+  const primarySet = new Set(primary)
+  const rest = unique.filter((id) => !primarySet.has(id)).sort((a, b) => a.localeCompare(b))
+  return { primary, rest }
+}
 const defaultGenSettings: GenerationSettings = { temperature: 0.7, maxTokens: 2048 }
 
 const ideas = [
@@ -1460,7 +1498,16 @@ function Composer({
   onVoiceUnavailable: () => void
 }) {
   const activeProvider: ModelProvider = provider === 'gemini' ? 'gemini' : 'openai'
-  const modelOptions = availableModels[activeProvider].length ? availableModels[activeProvider] : [models[activeProvider]]
+  const activeList = availableModels[activeProvider]
+  const activeFallback = models[activeProvider]
+  const modelOptions = useMemo(
+    () => (activeList.length ? activeList : [activeFallback]),
+    [activeList, activeFallback],
+  )
+  const { primary: primaryModels, rest: otherModels } = useMemo(
+    () => partitionModels(activeProvider, modelOptions),
+    [activeProvider, modelOptions],
+  )
   const filePickerRef = useRef<HTMLInputElement>(null)
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null)
   const [listening, setListening] = useState(false)
@@ -1538,7 +1585,21 @@ function Composer({
               aria-label="Выбор модели"
               disabled={provider === 'multi'}
             >
-              {modelOptions.map((model) => (
+              {primaryModels.length > 0 && (
+                <optgroup label="Основные">
+                  {primaryModels.map((model) => (
+                    <option value={model} key={model}>{formatModelLabel(model)}</option>
+                  ))}
+                </optgroup>
+              )}
+              {otherModels.length > 0 && (
+                <optgroup label="Все модели">
+                  {otherModels.map((model) => (
+                    <option value={model} key={model}>{model}</option>
+                  ))}
+                </optgroup>
+              )}
+              {primaryModels.length === 0 && otherModels.length === 0 && modelOptions.map((model) => (
                 <option value={model} key={model}>{formatModelLabel(model)}</option>
               ))}
             </select>
